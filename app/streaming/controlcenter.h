@@ -7,7 +7,11 @@
 #include <QRectF>
 #include <QStringList>
 
+#include <memory>
+#include <thread>
+
 class Session;
+struct PrivacyLink;
 
 // In-stream "control center": a floating ball in the top-right corner of the
 // stream window that opens a menu of session actions (full screen, mute,
@@ -40,6 +44,7 @@ private:
         ActionStats,
         ActionMute,
         ActionMouseMode,
+        ActionPrivacy,
         ActionSendFiles,
         ActionCtrlAltDel,
         ActionWinKey,
@@ -78,6 +83,9 @@ private:
     QString transferTarget() const;
     static QString tailscaleCommand();
     static Uint32 toastTimerCallback(Uint32 interval, void* param);
+    void setPrivacyWanted(bool wanted, bool remember);
+    void startPrivacyLink();
+    QString privacySettingKey() const;
 
     Session* m_Session;
     SDL_Window* m_Window;
@@ -101,6 +109,13 @@ private:
     Uint32 m_ToastSerial;
     QRectF m_ToastRect;
     static Uint32 s_EventType;
+
+    // Host privacy screen (black screen + local input lock on the host)
+    bool m_PrivacyWanted;
+    bool m_PrivacyLocked;
+    bool m_PrivacyReportedUnavailable;
+    std::shared_ptr<PrivacyLink> m_PrivacyLink;
+    std::thread m_PrivacyThread;
 
     // Geometry in window points
     float m_WindowW;

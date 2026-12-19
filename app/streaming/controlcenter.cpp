@@ -18,6 +18,10 @@
 #include <QHostAddress>
 #include <QReadLocker>
 #include <QStandardPaths>
+#include <QSettings>
+#include <QTcpSocket>
+
+#include <atomic>
 
 #include <cmath>
 #include <cstring>
@@ -51,6 +55,27 @@ enum {
     EventTransferStarted,
     EventTransferFinished,
     EventToastExpired,
+    EventPrivacy,
+};
+
+// Values carried by EventPrivacy
+enum {
+    PrivacyUnlocked = 0,
+    PrivacyLocked,
+    PrivacyLocalUnlock,
+    PrivacyUnavailable,
+};
+
+// Port of the host's privacy-screen helper (tools/uu-privacy)
+static const quint16 kPrivacyPort = 47900;
+
+// Shared between the stream thread and the privacy worker thread
+struct PrivacyLink
+{
+    std::atomic<int> desired{0};   // 1 = host should be locked
+    std::atomic<bool> stop{false};
+    QString host;
+    Uint32 eventType = 0;
 };
 
 static void pushControlCenterEvent(Uint32 type, int code, void* data)
@@ -107,6 +132,112 @@ static QStringList pickFiles()
     return files;
 }
 
+// Keeps the host's lock state in line with link->desired over a small TCP
+// line protocol. Runs on its own thread with blocking sockets, because the
+// stream's event loop does not run Qt's.
+static void privacyWorker(std::shared_ptr<PrivacyLink> link)
+{
+    QTcpSocket socket;
+    QByteArray buffer;
+    int confirmed = -1;     // host state last reported: -1 unknown, 0, 1
+    int sent = -1;          // what we sent on the current connection
+    bool gaveUpUnlock = false;
+    bool reported = false;
+    Uint32 lastPing = 0;
+
+    auto sleepFor = [&](int ms) {
+        for (int i = 0; i < ms / 100 && !link->stop.load(); i++) {
+            SDL_Delay(100);
+        }
+    };
+
+    for (;;) {
+        int want = link->desired.load();
+        bool stopping = link->stop.load();
+
+        if (want == 0 && (confirmed == 0 || gaveUpUnlock)) {
+            // Nothing to keep: drop the connection and idle
+            if (socket.state() != QAbstractSocket::UnconnectedState) {
+                socket.abort();
+                sent = -1;
+            }
+            if (stopping) {
+                break;
+            }
+            SDL_Delay(100);
+            continue;
+        }
+        if (stopping && confirmed != 1) {
+            break;
+        }
+        if (want == 1) {
+            gaveUpUnlock = false;
+        }
+
+        if (socket.state() != QAbstractSocket::ConnectedState) {
+            socket.abort();
+            buffer.clear();
+            sent = -1;
+            socket.connectToHost(link->host, kPrivacyPort);
+            if (!socket.waitForConnected(2500)) {
+                socket.abort();
+                if (want == 0 || stopping) {
+                    gaveUpUnlock = true;   // host has no helper or is gone
+                    continue;
+                }
+                if (!reported) {
+                    reported = true;
+                    pushControlCenterEvent(link->eventType, EventPrivacy, (void*)(intptr_t)PrivacyUnavailable);
+                }
+                sleepFor(3000);
+                continue;
+            }
+            socket.setSocketOption(QAbstractSocket::LowDelayOption, 1);
+            reported = false;
+        }
+
+        if (sent != want) {
+            socket.write(want ? "LOCK\n" : "UNLOCK\n");
+            socket.flush();
+            sent = want;
+            lastPing = SDL_GetTicks();
+        }
+        else if (want == 1 && SDL_GetTicks() - lastPing > 5000) {
+            socket.write("PING\n");
+            socket.flush();
+            lastPing = SDL_GetTicks();
+        }
+
+        if (socket.waitForReadyRead(stopping ? 1500 : 200)) {
+            buffer += socket.readAll();
+            int newline;
+            while ((newline = buffer.indexOf('\n')) >= 0) {
+                QByteArray line = buffer.left(newline).trimmed();
+                buffer.remove(0, newline + 1);
+                int state = -1;
+                if (line == "STATE LOCKED") {
+                    state = 1;
+                }
+                else if (line == "STATE UNLOCKED") {
+                    state = 0;
+                }
+                else if (line == "EVENT LOCAL_UNLOCK") {
+                    pushControlCenterEvent(link->eventType, EventPrivacy, (void*)(intptr_t)PrivacyLocalUnlock);
+                }
+                if (state >= 0 && state != confirmed) {
+                    confirmed = state;
+                    pushControlCenterEvent(link->eventType, EventPrivacy,
+                                           (void*)(intptr_t)(state ? PrivacyLocked : PrivacyUnlocked));
+                }
+            }
+        }
+        else if (stopping) {
+            break;      // the host did not answer the final UNLOCK in time
+        }
+    }
+    socket.abort();
+}
+
 ControlCenter::ControlCenter(Session* session, SDL_Window* window)
     : m_Session(session),
       m_Window(window),
@@ -121,6 +252,9 @@ ControlCenter::ControlCenter(Session* session, SDL_Window* window)
       m_UncapturedForMenu(false),
       m_Transferring(false),
       m_ToastSerial(0),
+      m_PrivacyWanted(false),
+      m_PrivacyLocked(false),
+      m_PrivacyReportedUnavailable(false),
       m_WindowW(0),
       m_WindowH(0),
       m_Scale(1)
@@ -140,12 +274,54 @@ ControlCenter::ControlCenter(Session* session, SDL_Window* window)
     SDL_EventState(SDL_DROPCOMPLETE, SDL_ENABLE);
 #endif
 
+    // Restore the remembered privacy-screen choice for this host. The worker
+    // also runs when it is off, to clear a lock left over from a dropped session.
+    m_PrivacyWanted = QSettings().value(privacySettingKey(), false).toBool();
+    startPrivacyLink();
+
     buildItems();
     layout();
 }
 
+QString ControlCenter::privacySettingKey() const
+{
+    QReadLocker lock(&m_Session->m_Computer->lock);
+    return QStringLiteral("privacyLock/") + m_Session->m_Computer->uuid;
+}
+
+void ControlCenter::startPrivacyLink()
+{
+    if (m_PrivacyLink) {
+        return;
+    }
+    m_PrivacyLink = std::make_shared<PrivacyLink>();
+    m_PrivacyLink->host = transferTarget();
+    m_PrivacyLink->eventType = s_EventType;
+    m_PrivacyLink->desired = m_PrivacyWanted ? 1 : 0;
+    m_PrivacyThread = std::thread(privacyWorker, m_PrivacyLink);
+}
+
+void ControlCenter::setPrivacyWanted(bool wanted, bool remember)
+{
+    m_PrivacyWanted = wanted;
+    if (remember) {
+        QSettings().setValue(privacySettingKey(), wanted);
+    }
+    m_PrivacyReportedUnavailable = false;
+    m_PrivacyLink->desired = wanted ? 1 : 0;
+    buildItems();
+}
+
 ControlCenter::~ControlCenter()
 {
+    // Leaving the stream normally lifts the host's privacy screen
+    if (m_PrivacyLink) {
+        m_PrivacyLink->desired = 0;
+        m_PrivacyLink->stop = true;
+        if (m_PrivacyThread.joinable()) {
+            m_PrivacyThread.join();
+        }
+    }
     if (m_CursorForced) {
         SDL_ShowCursor(m_SavedCursorState);
     }
@@ -175,6 +351,7 @@ void ControlCenter::buildItems()
     m_Items.append({ActionStats, QString::fromUtf8("显示网络状态"), shortcutText('S'), true, stats, false, true, {}});
     m_Items.append({ActionMute, QString::fromUtf8("本机静音"), QString(), true, muted, false, false, {}});
     m_Items.append({ActionMouseMode, QString::fromUtf8("远程桌面鼠标模式"), shortcutText('M'), true, absMouse, false, false, {}});
+    m_Items.append({ActionPrivacy, QString::fromUtf8("被控机黑屏锁定"), QString::fromUtf8("本机密码可解"), true, m_PrivacyWanted, false, false, {}});
     m_Items.append({ActionSendFiles, m_Transferring ? QString::fromUtf8("正在发送文件…") : QString::fromUtf8("发送文件到远程…"), QString::fromUtf8("可拖入窗口"), false, false, false, true, {}});
     m_Items.append({ActionCtrlAltDel, QString::fromUtf8("发送 Ctrl+Alt+Del"), QString(), false, false, false, false, {}});
     m_Items.append({ActionWinKey, QString::fromUtf8("发送 Win 键"), QString(), false, false, false, false, {}});
@@ -531,6 +708,12 @@ void ControlCenter::activate(int index)
         }
         break;
 
+    case ActionPrivacy:
+        setPrivacyWanted(!m_PrivacyWanted, true);
+        showToast(m_PrivacyWanted ? QString::fromUtf8("正在让被控机黑屏…")
+                                  : QString::fromUtf8("正在解除被控机黑屏…"), 4000);
+        break;
+
     case ActionSendFiles:
         setMenuOpen(false);
         pickAndSendFiles();
@@ -853,6 +1036,35 @@ void ControlCenter::handleUserEvent(const SDL_UserEvent& user)
         delete text;
         break;
     }
+
+    case EventPrivacy:
+        switch ((int)(intptr_t)user.data1) {
+        case PrivacyLocked:
+            m_PrivacyLocked = true;
+            showToast(QString::fromUtf8("被控机已黑屏，本地键盘鼠标已锁定"), 4000);
+            break;
+        case PrivacyUnlocked:
+            if (m_PrivacyLocked) {
+                showToast(QString::fromUtf8("被控机已解除黑屏"), 3000);
+            }
+            m_PrivacyLocked = false;
+            break;
+        case PrivacyLocalUnlock:
+            // Someone at the host typed the password: stop for this session,
+            // but keep the remembered choice for the next one
+            m_PrivacyLocked = false;
+            setPrivacyWanted(false, false);
+            showToast(QString::fromUtf8("被控机已在本地输入密码解锁"), 6000);
+            break;
+        case PrivacyUnavailable:
+            if (m_PrivacyWanted && !m_PrivacyReportedUnavailable) {
+                m_PrivacyReportedUnavailable = true;
+                showToast(QString::fromUtf8("连不上被控机的黑屏助手（目前只支持 Windows 被控机）"), 6000);
+            }
+            break;
+        }
+        refresh();
+        break;
 
     case EventToastExpired:
         if ((uintptr_t)user.data1 == m_ToastSerial) {
