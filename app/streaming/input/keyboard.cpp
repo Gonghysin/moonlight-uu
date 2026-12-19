@@ -1,4 +1,5 @@
 #include "streaming/session.h"
+#include "streaming/controlcenter.h"
 
 #include <Limelight.h>
 #include "SDL_compat.h"
@@ -175,6 +176,14 @@ void SdlInputHandler::performSpecialKeyCombo(KeyCombo combo)
         }
 
         updateKeyboardGrabState();
+        break;
+
+    case KeyComboToggleControlCenter:
+        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                    "Detected control center toggle combo");
+        if (Session::get()->m_ControlCenter != nullptr) {
+            Session::get()->m_ControlCenter->toggleMenu();
+        }
         break;
 
     default:

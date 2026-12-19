@@ -6,6 +6,7 @@
 #include <Limelight.h>
 #include "SDL_compat.h"
 #include "utils.h"
+#include "controlcenter.h"
 
 #ifdef HAVE_FFMPEG
 #include "video/ffmpeg.h"
@@ -1962,6 +1963,9 @@ void Session::exec()
 
     // Hijack this thread to be the SDL main thread. We have to do this
     // because we want to suspend all Qt processing until the stream is over.
+    // Floating control center in the stream window
+    m_ControlCenter = new ControlCenter(this, m_Window);
+
     SDL_Event event;
     for (;;) {
 #if SDL_VERSION_ATLEAST(2, 0, 18) && !defined(STEAM_LINK)
@@ -1995,6 +1999,11 @@ void Session::exec()
             continue;
         }
 #endif
+        // Let the control center take mouse events that land on it
+        if (m_ControlCenter != nullptr && m_ControlCenter->handleEvent(&event)) {
+            continue;
+        }
+
         switch (event.type) {
         case SDL_QUIT:
             SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
@@ -2235,6 +2244,11 @@ void Session::exec()
             // Request an IDR frame to complete the reset
             LiRequestIdrFrame();
 
+            // The new renderer needs the control center overlay again
+            if (m_ControlCenter != nullptr) {
+                m_ControlCenter->refresh();
+            }
+
             // Set HDR mode. We may miss the callback if we're in the middle
             // of recreating our decoder at the time the HDR transition happens.
             m_VideoDecoder->setHdrMode(LiGetCurrentHostDisplayHdrMode());
@@ -2310,6 +2324,9 @@ void Session::exec()
 DispatchDeferredCleanup:
     // Switch back to synchronous logging mode
     StreamUtils::exitAsyncLoggingMode();
+
+    delete m_ControlCenter;
+    m_ControlCenter = nullptr;
 
     // Uncapture the mouse and hide the window immediately,
     // so we can return to the Qt GUI ASAP.

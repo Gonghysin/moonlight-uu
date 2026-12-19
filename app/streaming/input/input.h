@@ -83,6 +83,8 @@ struct DualSenseOutputReport{
 
 class SdlInputHandler
 {
+    friend class ControlCenter;
+
 public:
     explicit SdlInputHandler(StreamingPreferences& prefs, int streamWidth, int streamHeight);
 
@@ -168,6 +170,7 @@ private:
         KeyComboTogglePointerRegionLock,
         KeyComboQuitAndExit,
         KeyComboToggleKeyboardGrab,
+        KeyComboToggleControlCenter,
         KeyComboMax
     };
 

@@ -1,6 +1,9 @@
 #pragma once
 
 #include "renderer.h"
+
+// Overlays shown on hardware planes (the control center overlay isn't supported by this renderer)
+#define DRM_OVERLAY_COUNT ((int)Overlay::OverlayControlCenter)
 #include "swframemapper.h"
 
 #ifdef HAVE_EGL
@@ -811,11 +814,11 @@ private:
     std::unordered_map<uint32_t, DrmPropertyMap> m_UnusedActivePlanes;
     DrmPropertyMap m_VideoPlane;
     uint64_t m_VideoPlaneZpos;
-    DrmPropertyMap m_OverlayPlanes[Overlay::OverlayMax];
+    DrmPropertyMap m_OverlayPlanes[DRM_OVERLAY_COUNT];
     DrmPropertySetter m_PropSetter;
     SDL_Surface* m_OverlayCompositionSurface;
     std::mutex m_OverlayLock;
-    SDL_Rect m_OverlayRects[Overlay::OverlayMax];
+    SDL_Rect m_OverlayRects[DRM_OVERLAY_COUNT];
     drmVersionPtr m_Version;
     uint32_t m_HdrOutputMetadataBlobId;
     SDL_Rect m_OutputRect;

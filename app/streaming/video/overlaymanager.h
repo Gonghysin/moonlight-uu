@@ -10,6 +10,7 @@ namespace Overlay {
 enum OverlayType {
     OverlayDebug,
     OverlayStatusUpdate,
+    OverlayControlCenter,   // pre-rendered surface, drawn at the top right
     OverlayMax
 };
 
@@ -36,6 +37,9 @@ public:
     SDL_Color getOverlayColor(OverlayType type);
     int getOverlayFontSize(OverlayType type);
     SDL_Surface* getUpdatedOverlaySurface(OverlayType type);
+
+    // Show a caller-rendered ARGB8888 surface (ownership is taken), or hide the overlay with nullptr
+    void setCustomOverlaySurface(OverlayType type, SDL_Surface* surface);
 
     void setOverlayRenderer(IOverlayRenderer* renderer);
 

@@ -436,6 +436,12 @@ public:
 
     virtual void notifyOverlayUpdated(Overlay::OverlayType type) override
     {
+        if (type == Overlay::OverlayControlCenter) {
+            // Text-field overlays can't show a pre-rendered image
+            SDL_FreeSurface(Session::get()->getOverlayManager().getUpdatedOverlaySurface(type));
+            return;
+        }
+
         // We must do the actual UI updates on the main thread, so queue an
         // async callback on the main thread via GCD to do the UI update.
         dispatch_async(dispatch_get_main_queue(), m_OverlayUpdateBlocks[type]);

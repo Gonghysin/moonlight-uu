@@ -19,8 +19,10 @@ ApplicationWindow {
     property bool clearOnBack: false
 
     id: window
+    Material.accent: "#2F6BFF"
+    Material.primary: "#2F6BFF"
     width: 1280
-    height: 600
+    height: 820
 
     // This function runs prior to creation of the initial StackView item
     function doEarlyInit() {
@@ -28,7 +30,7 @@ ApplicationWindow {
         // in order to improve contrast between GFE's placeholder box art
         // and the background of the app grid.
         if (SystemProperties.usesMaterial3Theme) {
-            Material.background = "#303030"
+            Material.background = "#FFFFFF"
         }
 
         SdlGamepadKeyNavigation.enable()
@@ -235,6 +237,8 @@ ApplicationWindow {
 
     header: ToolBar {
         id: toolBar
+        // The device page draws its own top bar
+        visible: !(stackView.currentItem instanceof PcView)
         height: 60
         anchors.topMargin: 5
         anchors.bottomMargin: 5

@@ -216,6 +216,26 @@
 <context>
     <name>PcView</name>
     <message>
+        <location filename="../gui/PcView.qml" line="1"/>
+        <source>Checking...</source>
+        <translation>检测中…</translation>
+    </message>
+    <message>
+        <location filename="../gui/PcView.qml" line="1"/>
+        <source>Not paired</source>
+        <translation>未配对</translation>
+    </message>
+    <message>
+        <location filename="../gui/PcView.qml" line="1"/>
+        <source>Pair</source>
+        <translation>配对</translation>
+    </message>
+    <message>
+        <location filename="../gui/PcView.qml" line="1"/>
+        <source>Connect</source>
+        <translation>连接</translation>
+    </message>
+    <message>
         <location filename="../gui/PcView.qml" line="21"/>
         <source>Computers</source>
         <translation>计算机列表</translation>

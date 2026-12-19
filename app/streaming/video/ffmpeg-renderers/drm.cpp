@@ -347,7 +347,7 @@ void DrmRenderer::prepareToRender()
                     m_VideoPlaneZpos);
         m_PropSetter.set(*zpos, m_VideoPlaneZpos, false);
     }
-    for (int i = 0; i < Overlay::OverlayMax; i++) {
+    for (int i = 0; i < DRM_OVERLAY_COUNT; i++) {
         if (auto zpos = m_OverlayPlanes[i].property("zpos")) {
             // This may result in multiple overlays having the same zpos, which
             // means undefined ordering between the planes, but that's fine.
@@ -374,7 +374,7 @@ void DrmRenderer::prepareToRender()
 
     // Enter overlay composition mode if we don't have enough planes to display all the
     // possible overlays we might need, but we have at least one available
-    if (m_OverlayPlanes[0].isValid() && !m_OverlayPlanes[Overlay::OverlayMax - 1].isValid()) {
+    if (m_OverlayPlanes[0].isValid() && !m_OverlayPlanes[DRM_OVERLAY_COUNT - 1].isValid()) {
         enterOverlayCompositionMode();
     }
 
@@ -403,7 +403,7 @@ void DrmRenderer::cleanupRenderContext()
 
     // Restore active planes that we took over
     m_PropSetter.restorePlane(m_VideoPlane);
-    for (int i = 0; i < Overlay::OverlayMax; i++) {
+    for (int i = 0; i < DRM_OVERLAY_COUNT; i++) {
         m_PropSetter.restorePlane(m_OverlayPlanes[i]);
     }
 
@@ -420,7 +420,7 @@ void DrmRenderer::cleanupRenderContext()
     if (auto zpos = m_VideoPlane.property("zpos"); zpos && !zpos->isImmutable()) {
         m_PropSetter.restorePropertyToInitial(*zpos);
     }
-    for (int i = 0; i < Overlay::OverlayMax; i++) {
+    for (int i = 0; i < DRM_OVERLAY_COUNT; i++) {
         if (auto zpos = m_OverlayPlanes[i].property("zpos"); zpos && !zpos->isImmutable()) {
             m_PropSetter.restorePropertyToInitial(*zpos);
         }
@@ -822,7 +822,7 @@ bool DrmRenderer::initialize(PDECODER_PARAMETERS params)
 
     // Find overlay planes when using the atomic API
     int overlayIndex = 0;
-    for (uint32_t i = 0; i < planeRes->count_planes && overlayIndex < Overlay::OverlayMax && m_PropSetter.isAtomic(); i++) {
+    for (uint32_t i = 0; i < planeRes->count_planes && overlayIndex < DRM_OVERLAY_COUNT && m_PropSetter.isAtomic(); i++) {
         drmModePlane* plane = drmModeGetPlane(m_DrmFd, planeRes->planes[i]);
         if (plane != nullptr) {
             // If the plane can't be used on our CRTC, don't consider it further
@@ -917,11 +917,11 @@ bool DrmRenderer::initialize(PDECODER_PARAMETERS params)
         SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
                     "Unable to find any suitable overlay planes");
     }
-    else if (overlayIndex < Overlay::OverlayMax) {
+    else if (overlayIndex < DRM_OVERLAY_COUNT) {
         SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
                     "Using overlay composition (%d of %d found)",
                     overlayIndex,
-                    Overlay::OverlayMax);
+                    DRM_OVERLAY_COUNT);
     }
 
     {
@@ -1529,6 +1529,11 @@ void DrmRenderer::blitOverlayToCompositionSurface(Overlay::OverlayType type, SDL
 
 void DrmRenderer::notifyOverlayUpdated(Overlay::OverlayType type)
 {
+    if (type >= DRM_OVERLAY_COUNT) {
+        SDL_FreeSurface(Session::get()->getOverlayManager().getUpdatedOverlaySurface(type));
+        return;
+    }
+
     std::lock_guard lg { m_OverlayLock };
 
     // If we are not using atomic KMS, we can't support overlays

@@ -135,6 +135,11 @@ SdlInputHandler::SdlInputHandler(StreamingPreferences& prefs, int streamWidth, i
     m_SpecialKeyCombos[KeyComboToggleKeyboardGrab].scanCode = SDL_SCANCODE_K;
     m_SpecialKeyCombos[KeyComboToggleKeyboardGrab].enabled = WMUtils::isRunningDesktopEnvironment();
 
+    m_SpecialKeyCombos[KeyComboToggleControlCenter].keyCombo = KeyComboToggleControlCenter;
+    m_SpecialKeyCombos[KeyComboToggleControlCenter].keyCode = SDLK_g;
+    m_SpecialKeyCombos[KeyComboToggleControlCenter].scanCode = SDL_SCANCODE_G;
+    m_SpecialKeyCombos[KeyComboToggleControlCenter].enabled = true;
+
     m_OldIgnoreDevices = SDL_GetHint(SDL_HINT_GAMECONTROLLER_IGNORE_DEVICES);
     m_OldIgnoreDevicesExcept = SDL_GetHint(SDL_HINT_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT);
 

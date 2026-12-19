@@ -1,0 +1,89 @@
+---
+name: Release
+
+# Push a tag like v6.2.101 (matching app/version.txt) to build every platform
+# and publish a GitHub release. Installed clients pick it up through
+# "检查更新" / the new-version pill and install it in one click.
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: read
+
+jobs:
+  setup:
+    runs-on: ubuntu-latest
+    outputs:
+      ci_version: ${{ steps.version.outputs.ci_version }}
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v5
+
+      - name: Check version
+        id: version
+        shell: bash
+        run: |
+          TAG_VERSION="${GITHUB_REF_NAME#v}"
+          FILE_VERSION="$(tr -d '[:space:]' < app/version.txt)"
+          if [ "$TAG_VERSION" != "$FILE_VERSION" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match app/version.txt ($FILE_VERSION)"
+            exit 1
+          fi
+          echo "ci_version=${TAG_VERSION}" >> "${GITHUB_OUTPUT}"
+
+  build-appimage:
+    needs: setup
+    uses: ./.github/workflows/build-appimage.yml
+    with:
+      ci_version: ${{ needs.setup.outputs.ci_version }}
+
+  build-windows-macos:
+    needs: setup
+    uses: ./.github/workflows/build-win-mac.yml
+    with:
+      ci_version: ${{ needs.setup.outputs.ci_version }}
+
+  publish:
+    needs: [setup, build-appimage, build-windows-macos]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.setup.outputs.ci_version }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+
+      - name: Download build outputs
+        uses: actions/download-artifact@v6
+        with:
+          path: artifacts
+          pattern: 'Moonlight-*'
+
+      - name: Collect release files
+        shell: bash
+        run: |
+          mkdir release
+          cp artifacts/Moonlight-LinuxAppImage-*/Moonlight-*-x86_64.AppImage "release/Moonlight-${VERSION}-x86_64.AppImage"
+          cp artifacts/Moonlight-macOS-*/*.dmg "release/Moonlight-${VERSION}.dmg"
+          cp artifacts/Moonlight-Windows-msi-*/Moonlight.msi "release/Moonlight-${VERSION}-x64.msi"
+          ls -la release
+
+      - name: Publish release
+        shell: bash
+        run: |
+          PREV=$(git describe --tags --abbrev=0 "${GITHUB_REF_NAME}^" 2>/dev/null || true)
+          {
+            echo "更新内容："
+            if [ -n "$PREV" ]; then
+              git log --pretty='- %s' "${PREV}..${GITHUB_REF_NAME}" --no-merges
+            else
+              git log -1 --pretty='- %s'
+            fi
+          } > notes.md
+          gh release create "${GITHUB_REF_NAME}" release/* --title "Moonlight UU ${VERSION}" --notes-file notes.md
