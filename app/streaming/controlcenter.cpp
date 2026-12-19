@@ -19,6 +19,9 @@
 #include <QReadLocker>
 #include <QStandardPaths>
 #include <QSettings>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QJsonArray>
 #include <QTcpSocket>
 
 #include <atomic>
@@ -705,6 +708,14 @@ void ControlCenter::activate(int index)
         setMenuOpen(false);
         if (input != nullptr) {
             input->performSpecialKeyCombo(SdlInputHandler::KeyComboToggleMouseMode);
+            if (input->m_AbsoluteMouseMode) {
+                showToast(QString::fromUtf8("已切回远程桌面鼠标模式，鼠标可自由移出窗口"), 4000);
+            }
+            else {
+                // Relative mode locks the pointer in the window: say how to get it back
+                showToast(QString::fromUtf8("鼠标已锁定在远控窗口内，按 %1 释放，或切换到其他窗口")
+                              .arg(shortcutText('Z')), 8000);
+            }
         }
         break;
 
@@ -921,7 +932,35 @@ QString ControlCenter::transferTarget() const
             return host.toString();
         }
     }
-    return computer->name.toLower();
+    QString name = computer->name;
+    lock.unlock();
+
+    // Added by a LAN address: ask Tailscale for the peer with the same host
+    // name. The bare name is a last resort; a local DNS proxy may map it to a
+    // fake address.
+    QString tailscale = tailscaleCommand();
+    if (!tailscale.isEmpty()) {
+        QProcess process;
+        process.start(tailscale, { "status", "--json" });
+        if (process.waitForFinished(3000) && process.exitCode() == 0) {
+            QJsonObject status = QJsonDocument::fromJson(process.readAllStandardOutput()).object();
+            QJsonObject peers = status.value("Peer").toObject();
+            for (auto it = peers.begin(); it != peers.end(); ++it) {
+                QJsonObject peer = it.value().toObject();
+                QString dnsLabel = peer.value("DNSName").toString().section('.', 0, 0);
+                if (peer.value("HostName").toString().compare(name, Qt::CaseInsensitive) == 0 ||
+                        dnsLabel.compare(name, Qt::CaseInsensitive) == 0) {
+                    for (const QJsonValue& ip : peer.value("TailscaleIPs").toArray()) {
+                        QHostAddress host(ip.toString());
+                        if (host.protocol() == QAbstractSocket::IPv4Protocol) {
+                            return host.toString();
+                        }
+                    }
+                }
+            }
+        }
+    }
+    return name.toLower();
 }
 
 void ControlCenter::sendFiles(const QStringList& files)
@@ -1059,7 +1098,7 @@ void ControlCenter::handleUserEvent(const SDL_UserEvent& user)
         case PrivacyUnavailable:
             if (m_PrivacyWanted && !m_PrivacyReportedUnavailable) {
                 m_PrivacyReportedUnavailable = true;
-                showToast(QString::fromUtf8("连不上被控机的黑屏助手（目前只支持 Windows 被控机）"), 6000);
+                showToast(QString::fromUtf8("连不上被控机的黑屏助手，请先在被控机上安装"), 6000);
             }
             break;
         }

@@ -1,0 +1,14 @@
+[Unit]
+Description=UU 隐私屏助手（远控时黑屏并锁定本机键鼠）
+After=graphical-session.target
+
+[Service]
+Environment=DISPLAY=:0
+Environment=XAUTHORITY=%t/gdm/Xauthority
+ExecStart=/usr/bin/python3 %h/.local/share/uu-privacy/uu-privacy.py
+ExecStopPost=/usr/bin/python3 %h/.local/share/uu-privacy/uu-privacy.py --restore
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=default.target

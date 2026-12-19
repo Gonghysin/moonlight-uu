@@ -169,7 +169,8 @@ namespace UUPrivacy
             using (Pen boxActive = new Pen(Color.FromArgb(0x2F, 0x6B, 0xFF), 2f))
             {
                 g.DrawString("此电脑正在被远程控制", title, white, new PointF(cx, cy - 110), center);
-                g.DrawString("本机键盘和鼠标已锁定。输入 " + Environment.UserName + " 的 Windows 密码，按回车解锁。",
+                g.DrawString(File.Exists(Locker.HashPath) ? "本机键盘和鼠标已锁定。输入解锁密码，按回车解锁。"
+                                                    : "本机键盘和鼠标已锁定。输入 " + Environment.UserName + " 的 Windows 密码，按回车解锁。",
                              body, grey, new PointF(cx, cy - 62), center);
 
                 RectangleF field = new RectangleF(cx - 170, cy - 26, 340, 48);
@@ -424,8 +425,48 @@ namespace UUPrivacy
             });
         }
 
+        // 如果存在解锁口令哈希文件（PBKDF2-SHA256，格式 "pbkdf2-sha256$迭代次数$盐hex$哈希hex"），
+        // 就只认这个口令；否则校验当前 Windows 用户的登录密码。
+        public static readonly string HashPath = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "UUPrivacy", "unlock.hash");
+
+        static byte[] FromHex(string hex)
+        {
+            byte[] bytes = new byte[hex.Length / 2];
+            for (int i = 0; i < bytes.Length; i++) {
+                bytes[i] = Convert.ToByte(hex.Substring(i * 2, 2), 16);
+            }
+            return bytes;
+        }
+
+        static bool CheckHash(string password, string spec)
+        {
+            string[] parts = spec.Trim().Split('$');
+            if (parts.Length != 4 || parts[0] != "pbkdf2-sha256") {
+                Program.Log("unlock.hash 格式不对");
+                return false;
+            }
+            byte[] salt = FromHex(parts[2]);
+            byte[] expected = FromHex(parts[3]);
+            byte[] actual;
+            using (var kdf = new System.Security.Cryptography.Rfc2898DeriveBytes(
+                       Encoding.UTF8.GetBytes(password), salt, int.Parse(parts[1]),
+                       System.Security.Cryptography.HashAlgorithmName.SHA256)) {
+                actual = kdf.GetBytes(expected.Length);
+            }
+            int diff = actual.Length ^ expected.Length;
+            for (int i = 0; i < Math.Min(actual.Length, expected.Length); i++) {
+                diff |= actual[i] ^ expected[i];
+            }
+            return diff == 0;
+        }
+
         static bool CheckPassword(string password)
         {
+            if (File.Exists(HashPath)) {
+                return CheckHash(password, File.ReadAllText(HashPath));
+            }
+
             IntPtr token;
             // LOGON32_LOGON_INTERACTIVE = 2, LOGON32_PROVIDER_DEFAULT = 0
             string domain = Environment.UserDomainName;
