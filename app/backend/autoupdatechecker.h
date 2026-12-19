@@ -4,6 +4,11 @@
 #include <QNetworkAccessManager>
 #include <QFile>
 #include <QVector>
+#include <QStringList>
+#include <QCryptographicHash>
+
+class QTimer;
+class QNetworkReply;
 
 // Checks this fork's GitHub releases and can download and install an update in place.
 class AutoUpdateChecker : public QObject
@@ -44,7 +49,9 @@ signals:
 private:
     void requestReleaseInfo(bool interactive);
     void handleReleaseInfo(QNetworkReply* reply, bool interactive);
+    void startDownload();
     void handleDownloadFinished(QNetworkReply* reply);
+    void checkDownloadSpeed();
     bool launchInstaller(const QString& path, QString& error);
     void setStatus(const QString& status, bool busy);
 
@@ -58,6 +65,13 @@ private:
     QString m_ReleaseUrl;
     QString m_AssetUrl;
     QString m_AssetName;
+    QString m_AssetSha256;
+    QStringList m_Sources;       // download URLs, tried in order
+    int m_SourceIndex;
+    QNetworkReply* m_DownloadReply;
+    QTimer* m_StallTimer;
+    qint64 m_BytesAtLastCheck;
+    QCryptographicHash m_Hash;
     bool m_UpdateAvailable;
     bool m_Busy;
     QString m_Status;

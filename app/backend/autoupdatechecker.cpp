@@ -12,9 +12,36 @@
 #include <QFileInfo>
 #include <QTimer>
 #include <QSysInfo>
+#include <QNetworkProxyFactory>
 
 // Releases of this fork. Each release carries one asset per platform.
 static const char* kReleaseApi = "https://api.github.com/repos/Gonghysin/moonlight-uu/releases/latest";
+
+// Download mirrors tried after GitHub itself when it is too slow. Downloads are
+// checked against the SHA-256 that the GitHub API reports, so a mirror can't
+// slip in a different file. MOONLIGHT_UPDATE_MIRRORS (";"-separated URL
+// prefixes) replaces this list.
+static const char* kDefaultMirrors[] = {
+    "https://gh-proxy.com/",
+    "https://ghfast.top/",
+};
+
+// Give up on a download source that delivers less than this in 15 seconds
+static const qint64 kMinBytesPerCheck = 512 * 1024;
+static const int kStallCheckMs = 15000;
+
+// Moonlight disables proxies for host connections. Updates go to GitHub,
+// which often needs the system proxy (e.g. Clash) to be reachable at speed.
+class SystemProxyFactory : public QNetworkProxyFactory
+{
+public:
+    QList<QNetworkProxy> queryProxy(const QNetworkProxyQuery& query) override
+    {
+        QList<QNetworkProxy> proxies = QNetworkProxyFactory::systemProxyForQuery(query);
+        // On Linux, systemProxyForQuery() only reads the environment
+        return proxies.isEmpty() ? QList<QNetworkProxy>{ QNetworkProxy::NoProxy } : proxies;
+    }
+};
 
 AutoUpdateChecker::AutoUpdateChecker(QObject *parent) :
     QObject(parent),
@@ -22,8 +49,16 @@ AutoUpdateChecker::AutoUpdateChecker(QObject *parent) :
     m_UpdateAvailable(false),
     m_Busy(false),
     m_Progress(0),
-    m_DownloadFile(nullptr)
+    m_DownloadFile(nullptr),
+    m_SourceIndex(0),
+    m_DownloadReply(nullptr),
+    m_StallTimer(new QTimer(this)),
+    m_BytesAtLastCheck(0),
+    m_Hash(QCryptographicHash::Sha256)
 {
+    m_Nam->setProxyFactory(new SystemProxyFactory());
+    m_StallTimer->setInterval(kStallCheckMs);
+    connect(m_StallTimer, &QTimer::timeout, this, &AutoUpdateChecker::checkDownloadSpeed);
     m_Nam->setStrictTransportSecurityEnabled(true);
     m_Nam->setRedirectPolicy(QNetworkRequest::NoLessSafeRedirectPolicy);
     qDebug() << "Current Moonlight version:" << VERSION_STR;
@@ -130,6 +165,8 @@ void AutoUpdateChecker::handleReleaseInfo(QNetworkReply* reply, bool interactive
         if (assetMatchesPlatform(obj["name"].toString())) {
             m_AssetName = obj["name"].toString();
             m_AssetUrl = obj["browser_download_url"].toString();
+            QString digest = obj["digest"].toString();
+            m_AssetSha256 = digest.startsWith("sha256:") ? digest.mid(7).toLower() : QString();
             break;
         }
     }
@@ -157,6 +194,30 @@ void AutoUpdateChecker::installUpdate()
         return;
     }
 
+    m_Sources.clear();
+    m_Sources.append(m_AssetUrl);
+    QStringList mirrors;
+    if (qEnvironmentVariableIsSet("MOONLIGHT_UPDATE_MIRRORS")) {
+        mirrors = qEnvironmentVariable("MOONLIGHT_UPDATE_MIRRORS").split(';', Qt::SkipEmptyParts);
+    }
+    else {
+        for (const char* mirror : kDefaultMirrors) {
+            mirrors.append(mirror);
+        }
+    }
+    // Without a checksum we can't trust a mirror, so only use GitHub itself
+    if (!m_AssetSha256.isEmpty()) {
+        for (const QString& mirror : mirrors) {
+            m_Sources.append(mirror + m_AssetUrl);
+        }
+    }
+
+    m_SourceIndex = 0;
+    startDownload();
+}
+
+void AutoUpdateChecker::startDownload()
+{
     QString dir = QStandardPaths::writableLocation(QStandardPaths::TempLocation) + "/moonlight-update";
     QDir().mkpath(dir);
     QString path = dir + "/" + m_AssetName;
@@ -169,16 +230,21 @@ void AutoUpdateChecker::installUpdate()
         m_DownloadFile = nullptr;
         return;
     }
+    m_Hash.reset();
 
     m_Progress = 0;
     emit progressChanged();
-    setStatus(QString::fromUtf8("正在下载 %1…").arg(m_LatestVersion), true);
+    setStatus(m_SourceIndex == 0 ? QString::fromUtf8("正在下载 %1…").arg(m_LatestVersion)
+                                 : QString::fromUtf8("下载太慢，换用备用线路 %1…").arg(m_SourceIndex), true);
 
-    QNetworkRequest request{QUrl(m_AssetUrl)};
+    QNetworkRequest request{QUrl(m_Sources[m_SourceIndex])};
     request.setRawHeader("User-Agent", "moonlight-uu-updater");
-    QNetworkReply* reply = m_Nam->get(request);
+    m_DownloadReply = m_Nam->get(request);
+    QNetworkReply* reply = m_DownloadReply;
     connect(reply, &QNetworkReply::readyRead, this, [this, reply]() {
-        m_DownloadFile->write(reply->readAll());
+        QByteArray data = reply->readAll();
+        m_Hash.addData(data);
+        m_DownloadFile->write(data);
     });
     connect(reply, &QNetworkReply::downloadProgress, this, [this](qint64 received, qint64 total) {
         if (total > 0) {
@@ -189,20 +255,61 @@ void AutoUpdateChecker::installUpdate()
     connect(reply, &QNetworkReply::finished, this, [this, reply]() {
         handleDownloadFinished(reply);
     });
+
+    m_BytesAtLastCheck = 0;
+    m_StallTimer->start();
+}
+
+void AutoUpdateChecker::checkDownloadSpeed()
+{
+    if (m_DownloadReply == nullptr || m_DownloadFile == nullptr) {
+        m_StallTimer->stop();
+        return;
+    }
+
+    qint64 now = m_DownloadFile->size();
+    bool tooSlow = now - m_BytesAtLastCheck < kMinBytesPerCheck;
+    m_BytesAtLastCheck = now;
+
+    if (tooSlow && m_SourceIndex + 1 < m_Sources.count()) {
+        qWarning() << "Update download too slow from" << m_Sources[m_SourceIndex] << "- trying next source";
+        m_DownloadReply->setProperty("switchingSource", true);
+        m_DownloadReply->abort();
+    }
 }
 
 void AutoUpdateChecker::handleDownloadFinished(QNetworkReply* reply)
 {
+    m_StallTimer->stop();
+    m_DownloadReply = nullptr;
     reply->deleteLater();
-    m_DownloadFile->write(reply->readAll());
+
+    QByteArray rest = reply->readAll();
+    m_Hash.addData(rest);
+    m_DownloadFile->write(rest);
     m_DownloadFile->close();
     QString path = m_DownloadFile->fileName();
     delete m_DownloadFile;
     m_DownloadFile = nullptr;
 
-    if (reply->error() != QNetworkReply::NoError) {
+    bool switching = reply->property("switchingSource").toBool();
+    bool failed = reply->error() != QNetworkReply::NoError;
+    QString hash = QString::fromLatin1(m_Hash.result().toHex());
+    bool badHash = !failed && !m_AssetSha256.isEmpty() && hash != m_AssetSha256;
+    if (badHash) {
+        qWarning() << "Update checksum mismatch from" << m_Sources[m_SourceIndex] << hash;
+    }
+
+    if (switching || failed || badHash) {
         QFile::remove(path);
-        setStatus(QString::fromUtf8("下载失败：%1").arg(reply->errorString()), false);
+        if (m_SourceIndex + 1 < m_Sources.count()) {
+            m_SourceIndex++;
+            startDownload();
+        }
+        else {
+            setStatus(badHash ? QString::fromUtf8("下载的文件校验失败，已放弃安装")
+                              : QString::fromUtf8("下载失败：%1").arg(reply->errorString()), false);
+        }
         return;
     }
 
@@ -227,7 +334,7 @@ bool AutoUpdateChecker::launchInstaller(const QString& path, QString& error)
     QString exe = QDir::toNativeSeparators(QCoreApplication::applicationFilePath());
     QString script = QString(
         "Wait-Process -Id %1 -ErrorAction SilentlyContinue; "
-        "$p = Start-Process msiexec.exe -ArgumentList '/i \"%2\" /passive /norestart' -Wait -PassThru; "
+        "$p = Start-Process msiexec.exe -ArgumentList '/i \"%2\" ADDDESKTOPSHORTCUT=1 /passive /norestart' -Wait -PassThru; "
         "Start-Process '%3'")
         .arg(pid)
         .arg(QDir::toNativeSeparators(path))
