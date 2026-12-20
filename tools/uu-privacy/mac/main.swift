@@ -181,6 +181,7 @@ final class Locker {
         failures = 0
         status = nil
         display = capturedDisplay()
+        setTap(true)
         applyGamma()
         for screen in NSScreen.screens {
             let id = (screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value ?? 0
@@ -207,6 +208,7 @@ final class Locker {
     func unlock(local: Bool = false) {
         guard locked else { return }
         locked = false
+        setTap(false)
         keeper?.invalidate()
         keeper = nil
         curtains.forEach { $0.orderOut(nil) }
@@ -308,7 +310,7 @@ var eventTap: CFMachPort?
 
 let tapCallback: CGEventTapCallBack = { _, type, event, _ in
     if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
-        if let tap = eventTap { CGEvent.tapEnable(tap: tap, enable: true) }
+        if locker.locked, let tap = eventTap { CGEvent.tapEnable(tap: tap, enable: true) }
         return Unmanaged.passUnretained(event)
     }
     // Physical input has no source process; Sunshine's injected events carry its pid
@@ -343,8 +345,13 @@ func installTap() -> Bool {
     }
     eventTap = tap
     CFRunLoopAddSource(CFRunLoopGetMain(), CFMachPortCreateRunLoopSource(nil, tap, 0), .commonModes)
-    CGEvent.tapEnable(tap: tap, enable: true)
+    // 只在锁定期间启用：常驻的主动拦截会搅乱触控板手势（调度中心、App Exposé 等）
+    CGEvent.tapEnable(tap: tap, enable: false)
     return true
+}
+
+func setTap(_ on: Bool) {
+    if let tap = eventTap { CGEvent.tapEnable(tap: tap, enable: on) }
 }
 
 // MARK: - Network
